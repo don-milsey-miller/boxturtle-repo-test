@@ -6,7 +6,6 @@ import json
 import mimetypes
 import os
 import shutil
-import signal
 import stat
 import sys
 import tempfile
@@ -64,11 +63,13 @@ class Job:
     claimed: bool = False
 
 
-async def run_worker(url, kind, choice, directory, update):
-    # Shield process creation so cancellation cannot lose the handle to a just-started worker.
+async def run_worker(url, kind, choice, directory, update, *, root_lock=None):
+    # The guard inherits the root lock and watches for EOF if this server dies.
     launch = asyncio.create_task(asyncio.create_subprocess_exec(
-        sys.executable, str(HERE / "downloader.py"), url, kind, choice, str(directory),
-        start_new_session=True, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        sys.executable, str(Path(__file__).with_name("worker_guard.py")),
+        str(HERE / "downloader.py"), url, kind, choice, str(directory),
+        start_new_session=True, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, pass_fds=() if root_lock is None else (root_lock,),
     ))
     process = None
     try:
@@ -88,13 +89,13 @@ async def run_worker(url, kind, choice, directory, update):
     except BaseException:
         if process is None:
             process = await launch
-        # Only release the slot and delete the directory after stopping the entire group (including FFmpeg).
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # EOF tells the guard to stop the worker group and wait for the downloader to exit.
+        process.stdin.close()
         await process.communicate()
         raise
+    finally:
+        if process is not None:
+            process.stdin.close()
 
 
 def remove(directory):
@@ -109,6 +110,7 @@ class Jobs:
         self.jobs = {}
         self.active = None
         self.worker = None
+        self.root_lock = None
 
     def expire(self):
         now = self.clock()
@@ -140,7 +142,7 @@ class Jobs:
 
         try:
             async with asyncio.timeout(max(0, job.deadline - self.clock())):
-                path = await run_worker(url, kind, choice, job.directory, update)
+                path = await run_worker(url, kind, choice, job.directory, update, root_lock=self.root_lock)
             if path.parent != job.directory or not path.is_file() or path.is_symlink():
                 raise Problem("download_failed")
             job.file, job.state, job.percent = path, "ready", 100
@@ -221,7 +223,16 @@ def create_app(root=None, static=None, clock=time.monotonic):
             details = os.fstat(fd)
             if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) != 0o700:
                 raise RuntimeError("The download directory must be private and owned by the app user.")
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # After a crash, the previous worker guard still holds this lock until it
+            # has stopped the worker. Never sweep a root whose lock we didn't get.
+            async with asyncio.timeout(5):
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.05)
+            jobs.root_lock = fd
             for directory in root.glob("job-*"):
                 if directory.is_dir() and not directory.is_symlink():
                     remove(directory)
@@ -237,6 +248,7 @@ def create_app(root=None, static=None, clock=time.monotonic):
                     jobs.discard(job_id)
                 jobs.active = None
         finally:
+            jobs.root_lock = None
             os.close(fd)
 
     app = FastAPI(lifespan=lifespan)

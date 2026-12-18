@@ -1,7 +1,13 @@
 import asyncio
+import json
 import os
+import socket
+import subprocess
+import sys
 import threading
 import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import pytest
 from fastapi.testclient import TestClient
@@ -94,7 +100,7 @@ def test_progress_busy_and_single_use_attachment(setup, monkeypatch):
     client, jobs, _ = setup
     release = threading.Event()
 
-    async def worker(url, kind, choice, directory, update):
+    async def worker(url, kind, choice, directory, update, *, root_lock):
         assert (url, kind, choice) == (URL, "video", "720p")
         update({"state": "downloading", "percent": 42})
         while not release.is_set():
@@ -127,7 +133,7 @@ def test_progress_busy_and_single_use_attachment(setup, monkeypatch):
 def test_failure_removes_partials(setup, monkeypatch, failure, code):
     client, jobs, _ = setup
 
-    async def worker(url, kind, choice, directory, update):
+    async def worker(url, kind, choice, directory, update, *, root_lock):
         (directory / "partial").write_bytes(b"partial")
         raise failure
 
@@ -143,7 +149,7 @@ def test_failure_removes_partials(setup, monkeypatch, failure, code):
 def test_expired_jobs_reaped(setup, monkeypatch):
     client, jobs, now = setup
 
-    async def worker(url, kind, choice, directory, update):
+    async def worker(url, kind, choice, directory, update, *, root_lock):
         path = directory / f"youtube-{ID}.mp4"
         path.write_bytes(b"media")
         return path
@@ -217,3 +223,83 @@ def test_worker_deadline_stops_process_before_cleanup(tmp_path, monkeypatch):
         assert not job.directory.exists() and jobs.active is None
 
     asyncio.run(scenario())
+
+
+def test_restart_stops_orphaned_writer_before_reaping(tmp_path):
+    root = tmp_path / "jobs"
+    release = tmp_path / "release"
+    (tmp_path / "downloader.py").write_text('''
+import pathlib, subprocess, sys, time
+
+job = pathlib.Path(sys.argv[4])
+release = job.parent.parent / "release"
+if len(sys.argv) == 5:
+    subprocess.Popen([sys.executable, __file__, *sys.argv[1:], "child"], stdout=subprocess.DEVNULL)
+    print('{"state":"downloading","percent":null}', flush=True)
+else:
+    (job / "child-started").touch()
+while not release.exists():
+    time.sleep(0.01)
+# Model yt-dlp recreating a removed directory when extraction finishes.
+job.mkdir(exist_ok=True)
+(job / f"late-{len(sys.argv)}.part").touch()
+''')
+    server_code = '''
+import socket, sys, uvicorn
+from pathlib import Path
+import app
+app.HERE = Path(sys.argv[1])
+uvicorn.Server(uvicorn.Config(app.create_app(root=app.HERE / "jobs"), log_level="warning")).run(
+    sockets=[socket.socket(fileno=int(sys.argv[2]))])
+'''
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+        def start_server():
+            fd = listener.fileno()
+            return subprocess.Popen([sys.executable, "-c", server_code, str(tmp_path), str(fd)],
+                                    cwd=backend.HERE, pass_fds=(fd,))
+
+        def wait_until(check):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if check():
+                    return
+                time.sleep(0.01)
+            pytest.fail("Timed out waiting for the test server or worker")
+
+        def server_ready():
+            try:
+                # The isolated app has no static page, but this status route is live.
+                urlopen(base + "/api/downloads/unknown", timeout=0.1).close()
+            except HTTPError as exc:
+                with exc:
+                    return exc.code == 404
+            except (URLError, TimeoutError):
+                pass
+            return False
+
+        server = start_server()
+        try:
+            wait_until(server_ready)
+            request = Request(base + "/api/downloads", data=json.dumps(CHOICE).encode(),
+                              headers={"Content-Type": "application/json"})
+            with urlopen(request, timeout=2) as response:
+                job = root / ("job-" + json.load(response)["job_id"])
+            wait_until(lambda: (job / "child-started").exists())
+            server.kill()  # Kill only Uvicorn, not the worker's process group.
+            server.wait(timeout=2)
+            server = start_server()
+            wait_until(server_ready)
+            assert not job.exists()
+            release.touch()
+            # Neither the paused downloader nor its child may recreate the swept job.
+            for _ in range(30):
+                assert not job.exists(), "An orphaned worker recreated its deleted directory"
+                time.sleep(0.01)
+        finally:
+            release.touch()
+            if server.poll() is None:
+                server.kill()
+                server.wait(timeout=2)
