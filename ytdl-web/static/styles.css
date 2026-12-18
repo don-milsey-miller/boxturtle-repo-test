@@ -1,0 +1,66 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #f5f7fb;
+  color: #182238;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+main {
+  max-width: 42rem;
+  margin: 2rem auto;
+  padding: 1.5rem;
+  background: white;
+  border-radius: 0.75rem;
+}
+
+h1, h2 { overflow-wrap: anywhere; }
+
+#lookup label { display: block; }
+
+#url {
+  width: 100%;
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.5rem;
+  border: 1px solid #526079;
+  border-radius: 0.25rem;
+}
+
+button, input { font: inherit; }
+
+button {
+  padding: 0.5rem 1rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: #214b9a;
+  color: white;
+}
+
+button[aria-disabled="true"] { background: #5e687b; }
+
+a { color: #214b9a; }
+
+:focus-visible {
+  outline: 3px solid #8e3b00;
+  outline-offset: 3px;
+}
+
+#thumbnail { max-width: min(100%, 20rem); }
+
+fieldset {
+  min-inline-size: 0;
+  margin: 0.75rem 0;
+  border: 1px solid #526079;
+  border-radius: 0.25rem;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+progress { width: 100%; }
+
+#status[data-error] { color: #9a201b; }

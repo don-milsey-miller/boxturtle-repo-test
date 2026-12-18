@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube downloader</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>YouTube downloader</h1>
+    <p>Only download videos you have the right to download.</p>
+    <form id="lookup" aria-label="Find a video">
+      <label for="url">YouTube video link</label>
+      <input id="url" name="url" type="url" placeholder="https://www.youtube.com/watch?v=…" required>
+      <button id="inspect" type="submit">Check formats</button>
+    </form>
+
+    <section id="details" aria-labelledby="title" hidden>
+      <h2 id="title"></h2>
+      <p>Length: <span id="duration"></span></p>
+      <img id="thumbnail" alt="Video thumbnail" referrerpolicy="no-referrer" hidden>
+      <form id="download" aria-label="Download options">
+        <fieldset id="video" hidden>
+          <legend>Video quality</legend>
+          <div id="video-options" class="options"></div>
+        </fieldset>
+        <fieldset id="audio" hidden>
+          <legend>Audio only</legend>
+          <div id="audio-options" class="options"></div>
+        </fieldset>
+        <button id="start" type="submit">Download</button>
+      </form>
+    </section>
+
+    <p id="status" role="status" aria-atomic="true"></p>
+    <progress id="progress" aria-label="Download progress" max="100" hidden></progress>
+    <p id="file" hidden><a download target="download-target">Save the file manually</a></p>
+    <iframe name="download-target" title="File download" hidden></iframe>
+    <noscript>This page needs JavaScript to check formats and request downloads.</noscript>
+  </main>
+</body>
+</html>
