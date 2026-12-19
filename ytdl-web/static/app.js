@@ -151,6 +151,7 @@ get("download").addEventListener("submit", (event) => {
     const path = `/api/downloads/${encodeURIComponent(job.job_id)}`;
     while (!signal.aborted) {
       const state = await api(path, signal);
+      if (state.state === "failed" || state.state === "ready") loadHistory();
       if (state.state === "failed") throw new ApiError(state.error?.message || "The download failed. Try again.");
       if (state.percent == null) progress.removeAttribute("value");
       else progress.value = state.percent;
@@ -166,3 +167,118 @@ get("download").addEventListener("submit", (event) => {
     }
   }, "Could not prepare the download. Try again.");
 });
+
+const historySection = get("history");
+const historyRefresh = get("history-refresh");
+const historyStatus = get("history-status");
+const historyList = get("history-list");
+const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const historySize = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+let historyRequest;
+let deletingHistory = false;
+
+function announceHistory(message, error = false) {
+  historyStatus.toggleAttribute("data-error", error);
+  historyStatus.textContent = message;
+}
+
+function formatSize(bytes) {
+  if (bytes == null) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${historySize.format(bytes)} ${units[unit]}`;
+}
+
+function historyRow(entry) {
+  const row = document.createElement("li");
+  row.dataset.id = entry.id;
+  const title = document.createElement("strong");
+  title.textContent = entry.title;
+  const metadata = document.createElement("div");
+  const format = entry.format === "video" ? "Video" : "Audio";
+  const available = entry.status === "finished" && entry.file_available;
+  const outcome = entry.status === "failed" ? "Failed" : available ? "Finished" : "Finished (File missing)";
+  metadata.textContent = [format, formatSize(entry.size_bytes), historyDate.format(new Date(entry.finished_at)), outcome].join(" · ");
+
+  const actions = document.createElement("div");
+  actions.className = "history-actions";
+  const path = `/api/history/${encodeURIComponent(entry.id)}`;
+  if (available) {
+    const again = document.createElement("a");
+    again.href = `${path}/download`;
+    again.target = "download-target";
+    again.textContent = "Download again";
+    again.setAttribute("aria-label", `Download again: ${entry.title}`);
+    actions.append(again);
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Delete";
+  button.setAttribute("aria-label", `Delete: ${entry.title}`);
+  button.addEventListener("click", () => deleteHistory(path, row, button));
+  actions.append(button);
+  row.append(title, metadata, actions);
+  return row;
+}
+
+async function loadHistory(prefix = "") {
+  if (!historySection.open || deletingHistory) return;
+  historyRequest?.abort();
+  const request = new AbortController();
+  historyRequest = request;
+  announceHistory(`${prefix}Loading history…`);
+  try {
+    const response = await fetch("/api/history", { signal: request.signal, cache: "no-store" });
+    if (!response.ok) throw new Error();
+    const { entries } = await response.json();
+    if (request.signal.aborted || !historySection.open) return;
+    const rows = entries.map(historyRow);
+    const focused = document.activeElement;
+    const oldRow = historyList.contains(focused) ? focused.closest("li") : null;
+    historyList.replaceChildren(...rows);
+    if (oldRow) {
+      const row = rows.find((item) => item.dataset.id === oldRow.dataset.id);
+      (row?.querySelector(focused.localName) || row?.querySelector("button") || historyRefresh).focus();
+    }
+    const count = rows.length ? `${rows.length} ${rows.length === 1 ? "entry" : "entries"}.` : "No download history yet.";
+    announceHistory(prefix + count);
+  } catch {
+    if (!request.signal.aborted) announceHistory(`${prefix}Could not load history. Try Refresh history.`, true);
+  } finally {
+    if (historyRequest === request) historyRequest = undefined;
+  }
+}
+
+async function deleteHistory(path, row, button) {
+  if (deletingHistory) return;
+  deletingHistory = true;
+  historyRequest?.abort();
+  button.setAttribute("aria-disabled", "true");
+  announceHistory("Deleting history entry…");
+  try {
+    const response = await fetch(path, { method: "DELETE" });
+    if (!response.ok) throw new Error();
+  } catch {
+    announceHistory("Could not delete this entry. Try again or refresh history.", true);
+    return;
+  } finally {
+    deletingHistory = false;
+    button.removeAttribute("aria-disabled");
+  }
+  const nextRow = row.nextElementSibling || row.previousElementSibling;
+  if (document.activeElement === button) {
+    (nextRow?.querySelector("a, button") || historyRefresh).focus();
+  }
+  row.remove();
+  loadHistory("Entry deleted. ");
+}
+
+historySection.addEventListener("toggle", () => {
+  if (historySection.open) loadHistory();
+  else historyRequest?.abort();
+});
+historyRefresh.addEventListener("click", () => loadHistory());
