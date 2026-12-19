@@ -109,6 +109,14 @@ class History:
                 available = False
             yield {**{key: row[key] for key in PUBLIC}, "file_available": available}
 
+    def summary(self):
+        with self.connect() as db:
+            row = db.execute("""SELECT COUNT(*) AS count,
+                                       COALESCE(SUM(size_bytes), 0) AS total_bytes,
+                                       COUNT(*) - COUNT(size_bytes) AS unknown
+                                FROM history""").fetchone()
+        return dict(row)
+
     def get(self, entry_id):
         if re.fullmatch(r"[0-9]{1,19}", entry_id) and 0 < int(entry_id) <= 2**63 - 1:
             with self.connect() as db:

@@ -49,10 +49,13 @@ These same-origin routes take no body or query parameters. IDs are positive inte
 | Request | Success | Other expected responses |
 | --- | --- | --- |
 | `GET /api/history` | `200` with `{"entries":[...]}` (empty array if there is no history), ordered by `finished_at` descending, then `id` descending | |
+| `GET /api/history/summary` | `200` with `{"count": <entries>, "total_bytes": <sum of known sizes>, "unknown": <entries without a recorded size>}` | `500 history_error` on storage failure |
 | `GET /api/history/{id}/download` | `200` with the retained file as an attachment; does not contact YouTube or add an entry | `404 not_found` (malformed or unknown ID), `409 not_finished` (failed entry), `410 file_missing` (finished file no longer available) |
 | `DELETE /api/history/{id}` | `204` with no body; deletes the retained file if present, then removes the history entry | `404 not_found` (malformed or unknown ID) |
 
 Entries contain `id`, `title` (or the submitted URL if no title is known), `format` (`video` or `audio`), `size_bytes` (integer bytes at download completion, or `null` for entries recorded without a file and legacy entries whose size was not captured), `finished_at` (ISO 8601 UTC ending in `Z`), `status` (`finished` or `failed`), and `file_available` (true only if the finished file is still present). A missing file does not change the recorded size or status. Unexpected storage or I/O errors before streaming return `500 history_error`; if removing the file fails, the entry is kept.
+
+The summary uses recorded `size_bytes`, not current disk usage: a recorded zero is known, and a recorded size still contributes if the file is missing. Entries with `null` sizes count toward `unknown` but not `total_bytes`. An empty history returns `{"count":0,"total_bytes":0,"unknown":0}`. Summary responses include `Cache-Control: no-store`.
 
 ## Test offline
 

@@ -598,6 +598,15 @@ def create_app(root=None, static=None, clock=time.monotonic):
         response.headers.update(NO_STORE)
         return {"entries": entries}
 
+    @app.get("/api/history/summary")
+    async def summarize_history(response: Response):
+        try:
+            summary = history.summary()
+        except STORAGE_ERRORS:
+            raise HistoryError(500, "history_error") from None
+        response.headers.update(NO_STORE)
+        return summary
+
     @app.get("/api/history/{entry_id}/download")
     async def download_history(entry_id: str):
         try:
