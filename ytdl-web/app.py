@@ -282,6 +282,19 @@ class Jobs:
             raise QueueProblem("cannot_move")
         self.waiting[index], self.waiting[other] = self.waiting[other], self.waiting[index]
 
+    async def cleanup_preparation(self, directory):
+        delay = 0.1
+        while True:
+            try:
+                remove(directory)
+                return
+            except OSError:
+                if self.stopping:
+                    raise  # Shutdown makes a final removal attempt when it discards jobs.
+                LOG.warning("Could not clean up %s; retrying in %.1fs", directory, delay, exc_info=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5)
+
     async def prepare(self, job_id, job, url, kind, choice, title, item):
         stop = self.stop
 
@@ -333,7 +346,8 @@ class Jobs:
             elif operation is not None and not operation.cancelled():
                 operation.exception()  # Retrieve errors if a stop won the race with completion.
             if job.state != "ready":
-                remove(job.directory)
+                # Keep the job and worker slot reserved until partial files are gone.
+                await self.cleanup_preparation(job.directory)
                 if job.state != "cancelled" and (item is None or not self.stopping):
                     job.state, job.percent = "failed", None
                     job.error = job.error or Problem("download_failed").error

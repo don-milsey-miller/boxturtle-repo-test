@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import threading
 import time
@@ -236,6 +237,62 @@ def test_cancellation_drains_before_cleanup_and_successor(tmp_path, monkeypatch)
         wait_item(client, second, "ready")
         assert add(client, [link(9)])[0]["error"] is None
         assert "Active" not in {row["title"] for row in client.get("/api/history").json()["entries"]}
+
+
+@pytest.mark.parametrize("cancel_during_retry", [False, True])
+def test_preparation_cleanup_retries_before_finalizing(tmp_path, monkeypatch, cancel_during_retry):
+    async def scenario():
+        history = backend.History(tmp_path)
+        history.initialize()
+        jobs = backend.Jobs(tmp_path, history=history)
+        cleanup_failed = asyncio.Event()
+        original_remove = backend.remove
+
+        async def worker(url, kind, choice, directory, update, *, root_lock):
+            if url.endswith("00000000001"):
+                (directory / "partial").touch()
+                update({"title": "First"})
+                raise Problem("download_failed")
+            assert not first_directory.exists()
+            update({"title": "Second"})
+            return media(directory)
+
+        def remove(directory):
+            if directory == first_directory and not cleanup_failed.is_set():
+                assert (directory / "partial").exists()
+                cleanup_failed.set()
+                raise OSError(errno.EIO, "transient removal failure")
+            original_remove(directory)
+
+        monkeypatch.setattr(backend, "MAX_JOBS", 2)
+        monkeypatch.setattr(backend, "run_worker", worker)
+        monkeypatch.setattr(backend, "remove", remove)
+        first, second = [row["id"] for row in jobs.add([link(1), link(2)], "video", "best")]
+        first_directory = jobs.jobs[first].directory
+        first_worker = jobs.worker
+        try:
+            await asyncio.wait_for(cleanup_failed.wait(), 2)
+            assert jobs.active is jobs.jobs[first]
+            assert jobs.queue[second].state == "waiting"
+            assert jobs.add([link(3)], "video", "best")[0]["error"]["code"] == "queue_full"
+            assert not list(history.entries())
+            if cancel_during_retry:
+                jobs.cancel(first)
+            await asyncio.wait_for(first_worker, 2)
+            await asyncio.wait_for(jobs.worker, 2)
+
+            assert first not in jobs.jobs and not first_directory.exists()
+            assert jobs.queue[second].state == "ready"
+            assert jobs.queue[first].state == ("cancelled" if cancel_during_retry else "failed")
+            expected = [("Second", "finished")]
+            if not cancel_during_retry:
+                assert jobs.queue[first].error["code"] == "download_failed"
+                expected.append(("First", "failed"))
+            assert [(row["title"], row["status"]) for row in history.entries()] == expected
+        finally:
+            await jobs.shutdown()
+
+    asyncio.run(scenario())
 
 
 def test_cancel_prestart_and_shutdown_does_not_dispatch(tmp_path, monkeypatch):
