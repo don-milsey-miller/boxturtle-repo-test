@@ -15,6 +15,13 @@ main {
   border-radius: 0.75rem;
 }
 
+#app-version {
+  margin: 0 1rem 1rem;
+  color: #526079;
+  font-size: 0.875rem;
+  text-align: center;
+}
+
 h1, h2 { overflow-wrap: anywhere; }
 
 #lookup label, #queue-form label { display: block; }
