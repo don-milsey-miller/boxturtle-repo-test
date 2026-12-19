@@ -32,6 +32,12 @@ def items(client):
     return response.json()["items"]
 
 
+def clear(client, count):
+    response = client.post(f"{QUEUE}/clear")
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"cleared": count}
+
+
 def action(client, job_id, verb, **kwargs):
     response = client.post(f"{QUEUE}/{job_id}/{verb}", **kwargs)
     assert response.headers["Cache-Control"] == "no-store"
@@ -108,6 +114,60 @@ def test_invalid_batch(tmp_path, body):
     with TestClient(backend.create_app(root=tmp_path / "jobs")) as client:
         error(client.post(QUEUE, json=body), 422, "invalid_request")
         assert items(client) == []
+
+
+def test_clear_empty_queue(tmp_path):
+    with TestClient(backend.create_app(root=tmp_path / "jobs")) as client:
+        clear(client, 0)
+
+
+def test_clear_cancelled_item_keeps_waiting_position(tmp_path, monkeypatch):
+    async def worker(*args, **kwargs):
+        await asyncio.Future()
+
+    monkeypatch.setattr(backend, "run_worker", worker)
+    with TestClient(backend.create_app(root=tmp_path / "jobs")) as client:
+        assert client.post("/api/downloads", json={"url": link(0), **VIDEO}).status_code == 202
+        waiting, cancelled = [row["id"] for row in add(client, [link(1), link(2)])]
+        assert action(client, cancelled, "cancel").status_code == 204
+        assert [(row["id"], row["state"], row["position"]) for row in items(client)] == [
+            (waiting, "waiting", 1), (cancelled, "cancelled", None),
+        ]
+        clear(client, 1)
+        assert [(row["id"], row["state"], row["position"]) for row in items(client)] == [
+            (waiting, "waiting", 1),
+        ]
+        clear(client, 0)
+
+
+def test_clear_ready_and_failed_items_preserves_pending_and_history(tmp_path, monkeypatch):
+    async def worker(url, kind, choice, directory, update, *, root_lock):
+        number = int(url.rsplit("=", 1)[-1])
+        update({"title": f"Video {number}"})
+        if number == 1:
+            return media(directory)
+        if number == 2:
+            raise Problem("download_failed")
+        await asyncio.Future()
+
+    monkeypatch.setattr(backend, "run_worker", worker)
+    with TestClient(backend.create_app(root=tmp_path / "jobs")) as client:
+        ready, failed, preparing, waiting = [row["id"] for row in add(client, [link(n) for n in range(1, 5)])]
+        wait_item(client, preparing, "preparing", title="Video 3")
+        queued = items(client)
+        assert [(row["id"], row["state"], row["position"]) for row in queued] == [
+            (preparing, "preparing", 1), (waiting, "waiting", 2),
+            (failed, "failed", None), (ready, "ready", None),
+        ]
+        history = client.get("/api/history").json()["entries"]
+        assert [(row["title"], row["status"]) for row in history] == [
+            ("Video 2", "failed"), ("Video 1", "finished"),
+        ]
+        clear(client, 2)
+        assert items(client) == queued[:2]
+        error(client.get(queued[-1]["download_url"]), 404, "job_not_found")
+        assert client.get("/api/history").json()["entries"] == history
+        assert client.get(f'/api/history/{history[1]["id"]}/download').content == b"media"
 
 
 def test_queue_actions_lifecycle_and_history(tmp_path, monkeypatch):
@@ -230,6 +290,8 @@ def test_cancellation_drains_before_cleanup_and_successor(tmp_path, monkeypatch)
             wait_item(client, second, "waiting", position=1, percent=None)
             error(action(client, first, "cancel"), 409, "invalid_state")
             assert add(client, [link(9)])[0]["error"]["code"] == "queue_full"
+            clear(client, 1)
+            assert all(row["id"] != first for row in items(client))
             assert (running_paths[0] / "partial").exists()
             assert len(running_paths) == 1
         finally:

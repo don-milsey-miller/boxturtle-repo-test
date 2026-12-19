@@ -32,8 +32,11 @@ These same-origin routes use `Cache-Control: no-store`. Errors use `{"error":{"c
 | --- | --- | --- |
 | `POST /api/queue` | `200` with `{"results":[...]}`, even if all lines are rejected | `422 invalid_request` for malformed JSON, extra or missing fields, wrong types, a blank batch, or invalid/mixed format choices |
 | `GET /api/queue` | `200` with `{"items":[...]}` (empty array if the queue is empty) | |
+| `POST /api/queue/clear` (no body) | `200` with `{"cleared": <count>}`; removes `ready`, `failed`, and `cancelled` items, leaving `waiting` and `preparing` items and their positions unchanged | |
 | `POST /api/queue/{id}/cancel` (no body) | `204` with no body; cancels a waiting or preparing item | `404 queue_item_not_found` for malformed, unknown or no-longer-listed IDs; `409 invalid_state` for other states |
 | `POST /api/queue/{id}/move` with `{"direction":"up"}` or `{"direction":"down"}` | `204` with no body; swaps the item with its waiting neighbor | `422 invalid_request` for an invalid body; `404 queue_item_not_found`; `409 invalid_state` unless waiting; `409 cannot_move` at the corresponding end of the waiting list |
+
+Clearing an empty queue or repeating the call with no newly finished items returns `{"cleared": 0}`. Clearing a `ready` item retires its one-use queue link; its retained file is still available through History.
 
 Submit one string per original line, for example `{"urls":["https://youtu.be/dQw4w9WgXcQ"],"kind":"video","quality":"best"}`. Video qualities are `best`, `1080p`, `720p`, `480p`, and `360p`. For `kind:"audio"`, send `format:"mp3"` or `format:"m4a"` instead of `quality`. Lines are trimmed; blank lines are skipped without renumbering. Results are in input order and contain `line` (1-based), `url` (trimmed), `id` (opaque ID or `null` if rejected), and `error` (`null` on success, otherwise a code/message object). Line errors are `invalid_url`, `duplicate_url` (later occurrence of the same video in the batch), and `queue_full`. Rejected lines do not roll back accepted ones. Video and format availability are checked during preparation, not on submission.
 
