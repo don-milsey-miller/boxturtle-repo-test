@@ -42,7 +42,8 @@ class Link(BaseModel):
     url: str
 
 
-class Download(Link):
+class FormatChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     kind: Literal["video", "audio"]
     quality: Literal["best", "1080p", "720p", "480p", "360p"] | None = None
     format: Literal["mp3", "m4a"] | None = None
@@ -53,6 +54,44 @@ class Download(Link):
         if other in self.model_fields_set or getattr(self, expected) is None:
             raise Problem("invalid_request")
         return getattr(self, expected)
+
+
+class Download(FormatChoice, Link):
+    pass
+
+
+class Batch(FormatChoice):
+    urls: list[str]
+
+
+class Move(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["up", "down"]
+
+
+class QueueProblem(Exception):
+    def __init__(self, code):
+        self.status, message = {
+            "duplicate_url": (422, "This video already appeared in the batch."),
+            "queue_full": (503, "The queue is full. Collect a prepared file or cancel a waiting item."),
+            "queue_item_not_found": (404, "This item is not in the queue."),
+            "invalid_state": (409, "This action is not available for the item's current state."),
+            "cannot_move": (409, "The item is already at that end of the waiting list."),
+        }[code]
+        self.error = {"code": code, "message": message}
+        super().__init__(message)
+
+
+@dataclass
+class QueueItem:
+    url: str
+    canonical: str
+    kind: str
+    choice: str
+    state: str = "waiting"
+    title: str | None = None
+    error: dict | None = None
+    completed_at: float | None = None
 
 
 @dataclass
@@ -113,16 +152,27 @@ class Jobs:
         self.clock = clock
         self.history = history
         self.jobs = {}
+        self.queue = {}
+        self.waiting = []
         self.active = None
         self.worker = None
+        self.stop = None
+        self.stopping = False
         self.root_lock = None
+
+    def prune_terminal(self):
+        now = self.clock()
+        terminal = [key for key in reversed(self.queue) if self.queue[key].state in ("failed", "cancelled")]
+        for index, job_id in enumerate(terminal):
+            if index >= MAX_JOBS or now >= self.queue[job_id].completed_at + TTL:
+                del self.queue[job_id]
 
     def expire(self):
         now = self.clock()
         for job_id, job in list(self.jobs.items()):
             if now >= job.deadline and job is not self.active and not job.claimed:
-                remove(job.directory)
-                del self.jobs[job_id]
+                self.discard(job_id)
+        self.prune_terminal()
 
     async def sweep(self):
         while True:
@@ -131,57 +181,187 @@ class Jobs:
 
     def start(self, url, kind, choice, *, label=None):
         self.expire()
-        if self.active is not None or len(self.jobs) >= MAX_JOBS:
+        if self.stopping or self.active is not None or self.waiting or len(self.jobs) >= MAX_JOBS:
             raise Problem("busy")
         job_id = uuid.uuid4().hex
         directory = self.root / f"job-{job_id}"
         directory.mkdir(mode=0o700)
-        job = Job(directory, self.clock() + TTL)
-        self.active = self.jobs[job_id] = job
-        self.worker = asyncio.create_task(self.prepare(job, url, kind, choice, label or url))
+        self.launch(job_id, directory, url, kind, choice, label or url)
         return job_id
 
-    async def prepare(self, job, url, kind, choice, title):
+    def launch(self, job_id, directory, url, kind, choice, title, item=None):
+        job = Job(directory, self.clock() + TTL)
+        self.active = self.jobs[job_id] = job
+        self.stop = asyncio.get_running_loop().create_future()
+        self.worker = asyncio.create_task(self.prepare(job_id, job, url, kind, choice, title, item))
+
+    def signal_stop(self):
+        if not self.stop.done():
+            self.stop.set_result(None)
+
+    def dispatch(self):
+        if not self.stopping and self.active is None and self.waiting:
+            job_id = self.waiting.pop(0)
+            item = self.queue[job_id]
+            item.state = "preparing"
+            self.launch(job_id, self.root / f"job-{job_id}", item.canonical, item.kind, item.choice, item.url, item)
+
+    def add(self, urls, kind, choice):
+        self.expire()
+        results, seen = [], set()
+        for line, raw in enumerate(urls, 1):
+            if not (url := raw.strip()):
+                continue
+            job_id = error = None
+            try:
+                canonical = canonical_url(url)
+                if canonical in seen:
+                    raise QueueProblem("duplicate_url")
+                seen.add(canonical)
+                if len(self.jobs) + len(self.waiting) >= MAX_JOBS:
+                    raise QueueProblem("queue_full")
+                job_id = uuid.uuid4().hex
+                self.queue[job_id] = QueueItem(url, canonical, kind, choice)
+                self.waiting.append(job_id)
+            except (Problem, QueueProblem) as exc:
+                error = exc.error
+            results.append({"line": line, "url": url, "id": job_id, "error": error})
+        if not results:
+            raise Problem("invalid_request")
+        self.dispatch()
+        return results
+
+    def list_queue(self):
+        self.expire()
+        preparing = [key for key, item in self.queue.items() if item.state == "preparing"]
+        pending = preparing + self.waiting
+        terminal = [key for key in reversed(self.queue) if self.queue[key].completed_at is not None]
+        rows = []
+        for index, job_id in enumerate(pending + terminal):
+            item = self.queue[job_id]
+            percent = self.jobs[job_id].percent if item.state in ("preparing", "ready") else None
+            rows.append({
+                "id": job_id, "url": item.url, "title": item.title,
+                "position": index + 1 if index < len(pending) else None,
+                "state": item.state, "error": item.error,
+                "percent": int(percent) if percent is not None else None,
+                "download_url": f"/api/downloads/{job_id}/file" if item.state == "ready" else None,
+            })
+        return rows
+
+    def queue_item(self, job_id):
+        self.expire()
+        if job_id not in self.queue:
+            raise QueueProblem("queue_item_not_found")
+        return self.queue[job_id]
+
+    def finish_item(self, job_id, item, state, error=None):
+        item.state, item.error, item.completed_at = state, error, self.clock()
+        # Reverse insertion order gives newest completion first, even at equal clock times.
+        del self.queue[job_id]
+        self.queue[job_id] = item
+        self.prune_terminal()
+
+    def cancel(self, job_id):
+        item = self.queue_item(job_id)
+        if item.state == "waiting":
+            self.waiting.remove(job_id)
+        elif item.state == "preparing":
+            self.jobs[job_id].state = "cancelled"
+            self.signal_stop()
+        else:
+            raise QueueProblem("invalid_state")
+        self.finish_item(job_id, item, "cancelled")
+
+    def move(self, job_id, direction):
+        if self.queue_item(job_id).state != "waiting":
+            raise QueueProblem("invalid_state")
+        index = self.waiting.index(job_id)
+        other = index + (-1 if direction == "up" else 1)
+        if not 0 <= other < len(self.waiting):
+            raise QueueProblem("cannot_move")
+        self.waiting[index], self.waiting[other] = self.waiting[other], self.waiting[index]
+
+    async def cleanup_preparation(self, directory):
+        delay = 0.1
+        while True:
+            try:
+                remove(directory)
+                return
+            except OSError:
+                if self.stopping:
+                    raise  # Shutdown makes a final removal attempt when it discards jobs.
+                LOG.warning("Could not clean up %s; retrying in %.1fs", directory, delay, exc_info=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5)
+
+    async def prepare(self, job_id, job, url, kind, choice, title, item):
+        stop = self.stop
+
         def update(event):
             nonlocal title
+            if stop.done():
+                return
             if "title" in event:
                 title = event["title"]
+                if item is not None:
+                    item.title = title
             else:
                 job.state, job.percent = event["state"], event["percent"]
 
+        operation = None
         try:
-            async with asyncio.timeout(max(0, job.deadline - self.clock())):
-                path = await run_worker(url, kind, choice, job.directory, update, root_lock=self.root_lock)
+            if stop.done():
+                return  # Cancelled before this task was scheduled.
+            if item is not None:
+                job.directory.mkdir(mode=0o700)
+            operation = asyncio.create_task(run_worker(url, kind, choice, job.directory, update, root_lock=self.root_lock))
+            # A single owner cancels and drains the worker for both stop requests and deadlines.
+            done, _ = await asyncio.wait({operation, stop}, return_when=asyncio.FIRST_COMPLETED,
+                                         timeout=max(0, job.deadline - self.clock()))
+            if stop.done():
+                return
+            if operation not in done:
+                raise Problem("download_failed", "The download exceeded its one-hour deadline.")
+            path = operation.result()
             if path.parent != job.directory or not path.is_file() or path.is_symlink():
                 raise Problem("download_failed")
             job.filename = path.name
             if self.history is not None:
                 path = self.history.record(title, kind, path)
             job.file, job.state, job.percent = path, "ready", 100
-        except TimeoutError:
-            job.error = Problem("download_failed", "The download exceeded its one-hour deadline.").error
+            if item is not None:
+                self.finish_item(job_id, item, "ready")
         except Problem as exc:
             job.error = exc.error
         except STORAGE_ERRORS:
             LOG.exception("Could not store the prepared download")
             job.error = Problem("download_failed").error
-        except asyncio.CancelledError:
-            job.error = Problem("download_failed").error
-            raise
         except Exception:
             job.error = Problem("download_failed").error
         finally:
-            try:
-                if job.state != "ready":
+            if operation is not None and not operation.done():
+                operation.cancel()
+                await asyncio.gather(operation, return_exceptions=True)
+            elif operation is not None and not operation.cancelled():
+                operation.exception()  # Retrieve errors if a stop won the race with completion.
+            if job.state != "ready":
+                # Keep the job and worker slot reserved until partial files are gone.
+                await self.cleanup_preparation(job.directory)
+                if job.state != "cancelled" and (item is None or not self.stopping):
                     job.state, job.percent = "failed", None
+                    job.error = job.error or Problem("download_failed").error
                     if self.history is not None:
                         try:
                             self.history.record(title, kind)
                         except STORAGE_ERRORS:
                             LOG.exception("Could not record the failed download")
-                    remove(job.directory)
-            finally:
-                self.active = None
+                    if item is not None:
+                        self.finish_item(job_id, item, "failed", job.error)
+                if item is not None:
+                    del self.jobs[job_id]
+            self.active = None
+            self.dispatch()
 
     def get(self, job_id):
         job = self.jobs.get(job_id)
@@ -190,8 +370,20 @@ class Jobs:
         return job
 
     def discard(self, job_id):
-        job = self.jobs.pop(job_id)
-        remove(job.directory)
+        remove(self.jobs[job_id].directory)
+        del self.jobs[job_id]
+        self.queue.pop(job_id, None)
+
+    async def shutdown(self):
+        self.stopping = True
+        if self.worker is not None:
+            self.signal_stop()
+            await asyncio.gather(self.worker, return_exceptions=True)
+        for job_id in list(self.jobs):
+            self.discard(job_id)
+        self.active = self.worker = self.stop = None
+        self.waiting.clear()
+        self.queue.clear()
 
 
 class LocalAttachment(StreamingResponse):
@@ -278,17 +470,14 @@ def create_app(root=None, static=None, clock=time.monotonic):
                 if directory.is_dir() and not directory.is_symlink():
                     remove(directory)
             history.initialize()
+            jobs.stopping = False
             sweeper = asyncio.create_task(jobs.sweep())
             try:
                 yield
             finally:
-                tasks = [task for task in (sweeper, jobs.worker) if task is not None]
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                for job_id in list(jobs.jobs):
-                    jobs.discard(job_id)
-                jobs.active = None
+                sweeper.cancel()
+                await jobs.shutdown()
+                await asyncio.gather(sweeper, return_exceptions=True)
         finally:
             jobs.root_lock = None
             os.close(fd)
@@ -297,6 +486,7 @@ def create_app(root=None, static=None, clock=time.monotonic):
     app.state.jobs = jobs
 
     @app.exception_handler(Problem)
+    @app.exception_handler(QueueProblem)
     async def problem_handler(_, exc):
         return JSONResponse({"error": exc.error}, status_code=exc.status, headers=NO_STORE)
 
@@ -339,6 +529,26 @@ def create_app(root=None, static=None, clock=time.monotonic):
     async def create_download(body: Download):
         return {"job_id": jobs.start(canonical_url(body.url), body.kind, body.choice(), label=body.url.strip())}
 
+    @app.post("/api/queue")
+    async def add_queue(body: Batch, response: Response):
+        response.headers.update(NO_STORE)
+        return {"results": jobs.add(body.urls, body.kind, body.choice())}
+
+    @app.get("/api/queue")
+    async def list_queue(response: Response):
+        response.headers.update(NO_STORE)
+        return {"items": jobs.list_queue()}
+
+    @app.post("/api/queue/{job_id}/cancel", status_code=204)
+    async def cancel_queue(job_id: str):
+        jobs.cancel(job_id)
+        return Response(status_code=204, headers=NO_STORE)
+
+    @app.post("/api/queue/{job_id}/move", status_code=204)
+    async def move_queue(job_id: str, body: Move):
+        jobs.move(job_id, body.direction)
+        return Response(status_code=204, headers=NO_STORE)
+
     @app.get("/api/downloads/{job_id}")
     async def status(job_id: str, response: Response):
         job = jobs.get(job_id)
@@ -356,6 +566,7 @@ def create_app(root=None, static=None, clock=time.monotonic):
             jobs.discard(job_id)
             raise Problem("job_not_found") from None
         job.claimed = True
+        jobs.queue.pop(job_id, None)
         return response
 
     @app.exception_handler(HistoryError)
