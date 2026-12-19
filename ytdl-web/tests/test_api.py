@@ -34,9 +34,9 @@ def setup(tmp_path):
     (static / "app.js").write_text("// placeholder")
     app = backend.create_app(root=root, static=static, clock=lambda: now[0])
     with TestClient(app) as client:
-        assert not list(root.iterdir())
+        assert not list(root.glob("job-*"))
         yield client, app.state.jobs, now
-    assert not list(root.iterdir())
+    assert not list(root.glob("job-*"))
 
 
 def wait_state(client, path, wanted):
@@ -124,7 +124,7 @@ def test_progress_busy_and_single_use_attachment(setup, monkeypatch):
     assert response.headers["Content-Disposition"] == f'attachment; filename="youtube-{ID}.webm"'
     error(client.get(path + "/file"), 404, "job_not_found")
     error(client.get(path), 404, "job_not_found")
-    assert not list(jobs.root.iterdir())
+    assert not list(jobs.root.glob("job-*"))
 
 
 @pytest.mark.parametrize("failure, code", [(Problem("format_unavailable"), "format_unavailable"),
@@ -143,7 +143,7 @@ def test_failure_removes_partials(setup, monkeypatch, failure, code):
     assert status["percent"] is None and status["error"]["code"] == code
     assert "raw detail" not in status["error"]["message"]
     error(client.get(path + "/file"), 409, "not_ready")
-    assert not list(jobs.root.iterdir())
+    assert not list(jobs.root.glob("job-*"))
 
 
 def test_expired_jobs_reaped(setup, monkeypatch):
@@ -160,10 +160,10 @@ def test_expired_jobs_reaped(setup, monkeypatch):
     now[0] = backend.TTL
     error(client.get(path), 404, "job_not_found")
     for _ in range(100):
-        if not list(jobs.root.iterdir()):
+        if not list(jobs.root.glob("job-*")):
             break
         time.sleep(0.01)
-    assert not list(jobs.root.iterdir())
+    assert not list(jobs.root.glob("job-*"))
 
 
 @pytest.mark.parametrize("disconnect", [True, False])

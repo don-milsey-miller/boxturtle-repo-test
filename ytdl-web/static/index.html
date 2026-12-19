@@ -38,7 +38,14 @@
     <progress id="progress" aria-label="Download progress" max="100" hidden></progress>
     <p id="file" hidden><a download target="download-target">Save the file manually</a></p>
     <iframe name="download-target" title="File download" hidden></iframe>
-    <noscript>This page needs JavaScript to check formats and request downloads.</noscript>
+
+    <details id="history">
+      <summary>History</summary>
+      <button id="history-refresh" type="button">Refresh history</button>
+      <p id="history-status" role="status" aria-atomic="true"></p>
+      <ul id="history-list"></ul>
+    </details>
+    <noscript>This page needs JavaScript to check formats, request downloads and view history.</noscript>
   </main>
 </body>
 </html>
