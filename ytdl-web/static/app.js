@@ -49,14 +49,13 @@ url.addEventListener("input", () => {
   clearDetails();
 });
 
-async function api(path, signal, body) {
+async function api(path, signal, body, method = body ? "POST" : "GET") {
   const data = body ? {
-    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   } : {};
-  const response = await fetch(path, { ...data, signal, cache: "no-store" });
-  const result = await response.json();
+  const response = await fetch(path, { ...data, method, signal, cache: "no-store" });
+  const result = response.status === 204 ? null : await response.json();
   signal?.throwIfAborted();
   if (!response.ok) throw new ApiError(result.error?.message || "The server could not complete the request.");
   return result;
@@ -302,3 +301,179 @@ historySection.addEventListener("toggle", () => {
   else historyRequest?.abort();
 });
 historyRefresh.addEventListener("click", () => loadHistory());
+
+const queuePath = "/api/queue";
+const queueUrls = get("queue-urls");
+const queueAdd = get("queue-add");
+const queueStatus = get("queue-status");
+const queueSummary = get("queue-summary");
+const queueResults = get("queue-results");
+const queueList = get("queue-list");
+const queueStates = {
+  waiting: "Waiting", preparing: "Preparing", ready: "Ready", failed: "Failed", cancelled: "Cancelled",
+};
+let queueRows = new Map();
+let queueRequest;
+let queueTimer;
+let queueMutating = false;
+
+function queueMessage(node, message, error = false) {
+  node.toggleAttribute("data-error", error);
+  if (node.textContent !== message) node.textContent = message;
+}
+
+function queueRow(item, canMoveUp, canMoveDown) {
+  const row = document.createElement("li");
+  row.dataset.id = item.id;
+  const title = document.createElement("strong");
+  const name = item.title || item.url;
+  title.textContent = name;
+  const metadata = document.createElement("div");
+  metadata.textContent = [
+    item.position == null ? null : `Position ${item.position}`,
+    queueStates[item.state],
+    item.error?.message,
+  ].filter(Boolean).join(" · ");
+  row.append(title, metadata);
+  if (item.state === "preparing") {
+    const meter = document.createElement("progress");
+    meter.max = 100;
+    meter.setAttribute("aria-label", `Preparation progress: ${name}`);
+    row.append(meter);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "queue-actions";
+  const path = `${queuePath}/${encodeURIComponent(item.id)}`;
+  function addButton(action, label, suffix, body, disabled = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.action = action;
+    button.textContent = label;
+    button.setAttribute("aria-label", `${action === "cancel" ? "Cancel" : `Move ${action}`}: ${name}`);
+    button.disabled = disabled;
+    button.addEventListener("click", () => updateQueue(async () => {
+      await api(`${path}/${suffix}`, undefined, body, "POST");
+      queueMessage(queueStatus, action === "cancel" ? "Item cancelled." : `Item moved ${action}.`);
+    }));
+    actions.append(button);
+  }
+  if (item.state === "waiting") {
+    addButton("up", "Up", "move", { direction: "up" }, !canMoveUp);
+    addButton("down", "Down", "move", { direction: "down" }, !canMoveDown);
+  }
+  if (item.state === "waiting" || item.state === "preparing") addButton("cancel", "Cancel", "cancel");
+  const downloadPath = `/api/downloads/${encodeURIComponent(item.id)}/file`;
+  if (item.state === "ready" && item.download_url === downloadPath) {
+    const download = document.createElement("a");
+    download.dataset.action = "download";
+    download.href = downloadPath;
+    download.target = "download-target";
+    download.textContent = "Download";
+    download.setAttribute("aria-label", `Download: ${name}`);
+    actions.append(download);
+  }
+  if (actions.childElementCount) row.append(actions);
+  return row;
+}
+
+function renderQueue(items) {
+  const focused = document.activeElement;
+  const focusedRow = queueList.contains(focused) ? focused.closest("li") : null;
+  const waiting = items.filter((item) => item.state === "waiting");
+  const rows = new Map();
+  const counts = {};
+  let historyChanged = false;
+  for (const item of items) {
+    const { percent, ...details } = item;
+    const canMoveUp = item.state === "waiting" && waiting[0] !== item;
+    const canMoveDown = item.state === "waiting" && waiting.at(-1) !== item;
+    const key = JSON.stringify([details, canMoveUp, canMoveDown]);
+    const previous = queueRows.get(item.id);
+    const row = previous?.key === key ? previous.row : queueRow(item, canMoveUp, canMoveDown);
+    const meter = row.querySelector("progress");
+    if (meter && percent == null) meter.removeAttribute("value");
+    else if (meter && (!meter.hasAttribute("value") || meter.value !== percent)) meter.value = percent;
+    rows.set(item.id, { row, key, state: item.state });
+    counts[item.state] = (counts[item.state] || 0) + 1;
+    if ((item.state === "ready" || item.state === "failed") && previous?.state !== item.state) historyChanged = true;
+  }
+  for (const [id, entry] of queueRows) {
+    if (rows.get(id)?.row !== entry.row) entry.row.remove();
+  }
+  let index = 0;
+  for (const { row } of rows.values()) {
+    const current = queueList.children[index++] || null;
+    if (current !== row) queueList.insertBefore(row, current);
+  }
+  queueRows = rows;
+  if (focusedRow && document.activeElement !== focused) {
+    const row = rows.get(focusedRow.dataset.id)?.row;
+    const controls = [...(row?.querySelectorAll("a, button:not(:disabled)") || [])];
+    (controls.find((control) => control.dataset.action === focused.dataset.action)
+      || controls[0] || get("queue-heading")).focus();
+  }
+  const summary = Object.keys(queueStates).filter((state) => counts[state])
+    .map((state) => `${counts[state]} ${state}`).join(", ");
+  queueMessage(queueSummary, summary ? `${summary}.` : "The queue is empty.");
+  if (historyChanged) loadHistory();
+}
+
+async function loadQueue() {
+  if (queueMutating || queueRequest) return;
+  const request = new AbortController();
+  queueRequest = request;
+  try {
+    const { items } = await api(queuePath, request.signal);
+    if (!request.signal.aborted) renderQueue(items);
+  } catch {
+    if (!request.signal.aborted) queueMessage(queueSummary, "Could not load the queue. Retrying…", true);
+  } finally {
+    queueRequest = undefined;
+    if (!queueMutating) queueTimer = setTimeout(loadQueue, request.signal.aborted ? 0 : 1000);
+  }
+}
+
+async function updateQueue(action) {
+  if (queueMutating) return;
+  queueMutating = true;
+  clearTimeout(queueTimer);
+  queueRequest?.abort();
+  queueAdd.setAttribute("aria-disabled", "true");
+  queueMessage(queueStatus, "Updating queue…");
+  try {
+    await action();
+  } catch (error) {
+    queueMessage(queueStatus, error instanceof ApiError ? error.message : "Could not update the queue. Try again.", true);
+  } finally {
+    queueAdd.removeAttribute("aria-disabled");
+    queueMutating = false;
+    loadQueue();
+  }
+}
+
+get("queue-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  updateQueue(async () => {
+    const text = queueUrls.value;
+    const [kind, choice] = get("queue-format").value.split(":");
+    const body = { urls: text.split(/\r\n?|\n/), kind, [kind === "video" ? "quality" : "format"]: choice };
+    queueResults.replaceChildren();
+    queueResults.hidden = true;
+    const { results } = await api(queuePath, undefined, body);
+    const rejected = results.filter((result) => result.error).length;
+    const added = results.length - rejected;
+    for (const result of results) {
+      const line = document.createElement("li");
+      line.textContent = `Line ${result.line}: ${result.error?.message || "Queued."}`;
+      queueResults.append(line);
+    }
+    queueResults.hidden = !results.length;
+    const errors = rejected ? ` ${rejected} rejected.` : "";
+    const hint = rejected && added ? " Remove queued lines before retrying." : "";
+    queueMessage(queueStatus, `Added ${added} ${added === 1 ? "item" : "items"}.${errors}${hint}`, rejected > 0);
+    if (!rejected && queueUrls.value === text) queueUrls.value = "";
+  });
+});
+
+loadQueue();

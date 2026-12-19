@@ -39,13 +39,40 @@
     <p id="file" hidden><a download target="download-target">Save the file manually</a></p>
     <iframe name="download-target" title="File download" hidden></iframe>
 
+    <section id="queue" aria-labelledby="queue-heading">
+      <h2 id="queue-heading" tabindex="-1">Download queue</h2>
+      <form id="queue-form" aria-labelledby="queue-heading">
+        <label for="queue-urls">YouTube video links (one per line)</label>
+        <textarea id="queue-urls" rows="4" required></textarea>
+        <label for="queue-format">Format for all links</label>
+        <select id="queue-format">
+          <optgroup label="Video">
+            <option value="video:best">Best available</option>
+            <option value="video:1080p">1080p</option>
+            <option value="video:720p">720p</option>
+            <option value="video:480p">480p</option>
+            <option value="video:360p">360p</option>
+          </optgroup>
+          <optgroup label="Audio only">
+            <option value="audio:mp3">MP3</option>
+            <option value="audio:m4a">M4A</option>
+          </optgroup>
+        </select>
+        <button id="queue-add" type="submit">Add to queue</button>
+      </form>
+      <p id="queue-status" role="status" aria-atomic="true"></p>
+      <ul id="queue-results" aria-label="Batch results" hidden></ul>
+      <p id="queue-summary" role="status" aria-atomic="true">Loading queue…</p>
+      <ul id="queue-list" aria-label="Queued downloads"></ul>
+    </section>
+
     <details id="history">
       <summary>History</summary>
       <button id="history-refresh" type="button">Refresh history</button>
       <p id="history-status" role="status" aria-atomic="true"></p>
       <ul id="history-list"></ul>
     </details>
-    <noscript>This page needs JavaScript to check formats, request downloads and view history.</noscript>
+    <noscript>This page needs JavaScript to check formats, queue downloads and view history.</noscript>
   </main>
 </body>
 </html>
