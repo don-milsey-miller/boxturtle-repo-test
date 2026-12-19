@@ -111,14 +111,24 @@ def check_video(info, *, incomplete=False):
     return None
 
 
-def extract(url, download=False, **options):
+def extract(url, download=False, *, on_title=None, **options):
+    last_title = None
+
+    def inspect(info, *, incomplete=False):
+        nonlocal last_title
+        title = info.get("title")
+        if on_title is not None and isinstance(title, str) and title and title != last_title:
+            on_title(title)
+            last_title = title
+        return check_video(info, incomplete=incomplete)
+
     try:
         with yt_dlp.YoutubeDL({"logger": QuietLogger(), "noplaylist": True, "socket_timeout": 15,
-                               "match_filter": check_video, "noprogress": True, **options}) as ydl:
+                               "match_filter": inspect, "noprogress": True, **options}) as ydl:
             info = ydl.extract_info(url, download=download, ie_key="Youtube")
             if not info:
                 raise Problem("download_failed")
-            check_video(info)
+            inspect(info)
             return info
     except DownloadError as exc:
         detail = str(exc).lower()
@@ -145,7 +155,7 @@ def metadata(url):
     }
 
 
-def download(url, kind, choice, directory, emit):
+def download(url, kind, choice, directory, emit, *, on_title=None):
     video_id = url.rsplit("=", 1)[1]
 
     def progress(event):
@@ -161,7 +171,7 @@ def download(url, kind, choice, directory, emit):
 
     postprocessors = ([{"key": "FFmpegExtractAudio", "preferredcodec": choice}]
                       if kind == "audio" else [])
-    info = extract(url, download=True, format=selector, postprocessors=postprocessors,
+    info = extract(url, download=True, on_title=on_title, format=selector, postprocessors=postprocessors,
                    outtmpl=str(directory / f"youtube-{video_id}.%(ext)s"),
                    progress_hooks=[progress],
                    postprocessor_hooks=[lambda _: emit(state="processing", percent=None)])
@@ -179,7 +189,7 @@ def worker(url, kind, choice, directory):
         print(json.dumps(event), flush=True)
 
     try:
-        emit(file=download(url, kind, choice, Path(directory), emit))
+        emit(file=download(url, kind, choice, Path(directory), emit, on_title=lambda title: emit(title=title)))
     except Problem as exc:
         emit(error=exc.error)
     except Exception:

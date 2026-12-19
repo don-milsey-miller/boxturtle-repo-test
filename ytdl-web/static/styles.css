@@ -63,4 +63,28 @@ fieldset {
 
 progress { width: 100%; }
 
-#status[data-error] { color: #9a201b; }
+#status[data-error], #history-status[data-error] { color: #9a201b; }
+
+#history {
+  border-top: 1px solid #526079;
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+
+#history summary {
+  cursor: pointer;
+  font-weight: bold;
+  margin-bottom: 0.75rem;
+}
+
+#history-list li {
+  overflow-wrap: anywhere;
+  margin-bottom: 1rem;
+}
+
+.history-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
