@@ -17,9 +17,9 @@ main {
 
 h1, h2 { overflow-wrap: anywhere; }
 
-#lookup label { display: block; }
+#lookup label, #queue-form label { display: block; }
 
-#url {
+#url, #queue-urls, #queue-format {
   width: 100%;
   margin: 0.25rem 0 0.75rem;
   padding: 0.5rem;
@@ -27,7 +27,9 @@ h1, h2 { overflow-wrap: anywhere; }
   border-radius: 0.25rem;
 }
 
-button, input { font: inherit; }
+button, input, select, textarea { font: inherit; }
+
+#queue-urls { resize: vertical; }
 
 button {
   padding: 0.5rem 1rem;
@@ -37,7 +39,7 @@ button {
   color: white;
 }
 
-button[aria-disabled="true"] { background: #5e687b; }
+button:disabled, button[aria-disabled="true"] { background: #5e687b; }
 
 a { color: #214b9a; }
 
@@ -63,9 +65,9 @@ fieldset {
 
 progress { width: 100%; }
 
-#status[data-error], #history-status[data-error] { color: #9a201b; }
+[data-error] { color: #9a201b; }
 
-#history {
+#queue, #history {
   border-top: 1px solid #526079;
   margin-top: 1rem;
   padding-top: 1rem;
@@ -77,12 +79,12 @@ progress { width: 100%; }
   margin-bottom: 0.75rem;
 }
 
-#history-list li {
+#queue-list li, #history-list li {
   overflow-wrap: anywhere;
   margin-bottom: 1rem;
 }
 
-.history-actions {
+.queue-actions, .history-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
