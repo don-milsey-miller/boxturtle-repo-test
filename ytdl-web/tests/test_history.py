@@ -31,6 +31,46 @@ def entry_path(entry):
     return f"{HISTORY}/{entry['id']}"
 
 
+def assert_summary(client, count, total_bytes, unknown):
+    response = client.get(f"{HISTORY}/summary")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"count": count, "total_bytes": total_bytes, "unknown": unknown}
+
+
+def test_empty_history_summary(tmp_path):
+    with TestClient(backend.create_app(root=tmp_path)) as client:
+        assert_summary(client, count=0, total_bytes=0, unknown=0)
+
+
+def test_history_summary_uses_recorded_sizes(tmp_path):
+    store = history.History(tmp_path)
+    with TestClient(backend.create_app(root=tmp_path)) as client:
+        source = tmp_path / FILENAME
+        retained = []
+        for size in (5, 7, 0):
+            source.write_bytes(b"x" * size)
+            retained.append(store.record("Title", "video", source))
+        assert_summary(client, count=3, total_bytes=12, unknown=0)
+
+        store.record("Failed download", "video")
+        assert_summary(client, count=4, total_bytes=12, unknown=1)
+
+        retained[0].unlink()
+        assert_summary(client, count=4, total_bytes=12, unknown=1)
+
+
+def test_history_summary_storage_error(tmp_path, monkeypatch):
+    def unavailable(_):
+        raise sqlite3.OperationalError("private information")
+
+    with TestClient(backend.create_app(root=tmp_path)) as client:
+        monkeypatch.setattr(history.History, "connect", unavailable)
+        response = client.get(f"{HISTORY}/summary")
+        history_error(response, 500, "history_error")
+        assert response.headers["Cache-Control"] == "no-store"
+
+
 def test_outcomes_order_restart_and_repeat_download(tmp_path, monkeypatch):
     later, earlier = "2026-12-15T10:00:01.000000Z", "2026-12-15T10:00:00.000000Z"
     times = iter([later, earlier, later])
