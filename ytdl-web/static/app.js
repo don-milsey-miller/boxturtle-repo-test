@@ -177,6 +177,7 @@ get("download").addEventListener("submit", (event) => {
 const historySection = get("history");
 const historyRefresh = get("history-refresh");
 const historyStatus = get("history-status");
+const historySummary = get("history-summary");
 const historyList = get("history-list");
 const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const historySize = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -232,6 +233,17 @@ function historyRow(entry) {
   return row;
 }
 
+async function loadHistorySummary(signal) {
+  try {
+    const { count, total_bytes, unknown } = await api("/api/history/summary", signal);
+    if (signal.aborted || !historySection.open) return;
+    const unknownSize = unknown > 0 ? `, size unknown for ${unknown}` : "";
+    historySummary.textContent = `${count} downloads, ${(total_bytes / 1_000_000).toFixed(1)} MB${unknownSize}`;
+  } catch {
+    if (!signal.aborted && historySection.open) historySummary.textContent = "History size unavailable.";
+  }
+}
+
 async function loadHistory(prefix = "", error = false) {
   if (!historySection.open) return;
   if (deletingHistory) {
@@ -242,6 +254,7 @@ async function loadHistory(prefix = "", error = false) {
   const request = new AbortController();
   historyRequest = request;
   announceHistory(`${prefix}Loading history…`, error);
+  const summary = loadHistorySummary(request.signal);
   try {
     const response = await fetch("/api/history", { signal: request.signal, cache: "no-store" });
     if (!response.ok) throw new Error();
@@ -260,6 +273,7 @@ async function loadHistory(prefix = "", error = false) {
   } catch {
     if (!request.signal.aborted) announceHistory(`${prefix}Could not load history. Try Refresh history.`, true);
   } finally {
+    await summary;
     if (historyRequest === request) historyRequest = undefined;
   }
 }
@@ -305,6 +319,7 @@ historyRefresh.addEventListener("click", () => loadHistory());
 const queuePath = "/api/queue";
 const queueUrls = get("queue-urls");
 const queueAdd = get("queue-add");
+const queueClear = get("queue-clear");
 const queueStatus = get("queue-status");
 const queueSummary = get("queue-summary");
 const queueResults = get("queue-results");
@@ -416,6 +431,7 @@ function renderQueue(items) {
   const summary = Object.keys(queueStates).filter((state) => counts[state])
     .map((state) => `${counts[state]} ${state}`).join(", ");
   queueMessage(queueSummary, summary ? `${summary}.` : "The queue is empty.");
+  queueClear.disabled = queueMutating || !(counts.ready || counts.failed || counts.cancelled);
   if (historyChanged) loadHistory();
 }
 
@@ -440,6 +456,7 @@ async function updateQueue(action) {
   clearTimeout(queueTimer);
   queueRequest?.abort();
   queueAdd.setAttribute("aria-disabled", "true");
+  queueClear.disabled = true;
   queueMessage(queueStatus, "Updating queue…");
   try {
     await action();
@@ -473,6 +490,14 @@ get("queue-form").addEventListener("submit", (event) => {
     const hint = rejected && added ? " Remove queued lines before retrying." : "";
     queueMessage(queueStatus, `Added ${added} ${added === 1 ? "item" : "items"}.${errors}${hint}`, rejected > 0);
     if (!rejected && queueUrls.value === text) queueUrls.value = "";
+  });
+});
+
+queueClear.addEventListener("click", () => {
+  if (queueClear.disabled) return;
+  updateQueue(async () => {
+    const { cleared } = await api("/api/queue/clear", undefined, undefined, "POST");
+    queueMessage(queueStatus, `Cleared ${cleared} ${cleared === 1 ? "item" : "items"}.`);
   });
 });
 
