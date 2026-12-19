@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,17 @@ def test_safe_upstream_errors(mock_yt, result, code):
         d.metadata(URL)
     assert failure.value.error["code"] == code
     assert "raw detail" not in str(failure.value)
+
+
+def test_worker_reports_title_before_format_failure(mock_yt, tmp_path, capsys):
+    def simulate(_, options, download):
+        list(options["format"]({"formats": FORMATS}))
+
+    mock_yt.callback = simulate
+    d.worker(URL, "video", "1080p", tmp_path)
+    title, failure = map(json.loads, capsys.readouterr().out.splitlines())
+    assert title == {"title": INFO["title"]}
+    assert failure["error"]["code"] == "format_unavailable"
 
 
 def test_download_rechecks_choice_and_needs_final_file(mock_yt, tmp_path):
