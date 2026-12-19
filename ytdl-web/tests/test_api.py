@@ -65,6 +65,14 @@ def error(response, status, code):
     return payload["error"]
 
 
+def test_version(setup):
+    client, _, _ = setup
+    response = client.get("/api/version")
+    assert response.status_code == 200
+    assert response.json() == {"version": "3.0.0"}
+    assert response.headers["Cache-Control"] == "no-store"
+
+
 def test_static_and_info(setup, monkeypatch):
     client, _, _ = setup
     assert "Test UI" in client.get("/").text

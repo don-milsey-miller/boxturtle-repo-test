@@ -61,6 +61,19 @@ async function api(path, signal, body, method = body ? "POST" : "GET") {
   return result;
 }
 
+async function loadVersion() {
+  try {
+    const result = await api("/api/version");
+    const version = result?.version;
+    if (typeof version !== "string" || !version.trim()) return;
+    const footer = get("app-version");
+    footer.textContent = `Version ${version}`;
+    footer.hidden = false;
+  } catch {
+    // The footer stays hidden when the version is unavailable.
+  }
+}
+
 async function run(action, fallback) {
   const request = new AbortController();
   currentRequest = request;
@@ -501,4 +514,5 @@ queueClear.addEventListener("click", () => {
   });
 });
 
+loadVersion();
 loadQueue();
