@@ -52,7 +52,7 @@ These same-origin routes take no body or query parameters. IDs are positive inte
 | `GET /api/history/{id}/download` | `200` with the retained file as an attachment; does not contact YouTube or add an entry | `404 not_found` (malformed or unknown ID), `409 not_finished` (failed entry), `410 file_missing` (finished file no longer available) |
 | `DELETE /api/history/{id}` | `204` with no body; deletes the retained file if present, then removes the history entry | `404 not_found` (malformed or unknown ID) |
 
-Entries contain `id`, `title` (or the submitted URL if no title is known), `format` (`video` or `audio`), `size_bytes` (the file size at completion or `null` for failure), `finished_at` (ISO 8601 UTC ending in `Z`), `status` (`finished` or `failed`), and `file_available` (true only if the finished file is still present). A missing file does not change the recorded size or status. Unexpected storage or I/O errors before streaming return `500 history_error`; if removing the file fails, the entry is kept.
+Entries contain `id`, `title` (or the submitted URL if no title is known), `format` (`video` or `audio`), `size_bytes` (integer bytes at download completion, or `null` for entries recorded without a file and legacy entries whose size was not captured), `finished_at` (ISO 8601 UTC ending in `Z`), `status` (`finished` or `failed`), and `file_available` (true only if the finished file is still present). A missing file does not change the recorded size or status. Unexpected storage or I/O errors before streaming return `500 history_error`; if removing the file fails, the entry is kept.
 
 ## Test offline
 

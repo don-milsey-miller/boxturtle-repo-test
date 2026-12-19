@@ -66,6 +66,9 @@ class History:
                 media TEXT,
                 filename TEXT
             )""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(history)")}
+            if "size_bytes" not in columns:
+                db.execute("ALTER TABLE history ADD COLUMN size_bytes INTEGER")
             retained = {row["media"] for row in db.execute("SELECT media FROM history")}
         # A crash between moving a file and committing its row may leave an orphan.
         for path in self.root.glob("media-*"):

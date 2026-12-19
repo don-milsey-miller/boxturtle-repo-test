@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -78,6 +80,37 @@ def test_outcomes_order_restart_and_repeat_download(tmp_path, monkeypatch):
         response = client.delete(entry_path(failed))
         assert (response.status_code, response.content) == (204, b"")
         assert entries(client) == [second]
+
+
+def test_legacy_history_migrates_and_reopens(tmp_path):
+    database = tmp_path / "history.sqlite3"
+    media = "media-" + "a" * 32
+    (tmp_path / media).write_bytes(b"legacy media")
+    timestamp = "2026-12-15T10:00:00.000000Z"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("""CREATE TABLE history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            format TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            media TEXT,
+            filename TEXT
+        )""")
+        db.execute("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (42, "Legacy title", "video", timestamp, "finished", media, FILENAME))
+
+    for _ in range(2):
+        with TestClient(backend.create_app(root=tmp_path)) as client:
+            assert entries(client) == [
+                {"id": 42, "title": "Legacy title", "format": "video", "size_bytes": None,
+                 "finished_at": timestamp, "status": "finished", "file_available": True}
+            ]
+            response = client.get(f"{HISTORY}/42/download")
+            assert (response.status_code, response.content) == (200, b"legacy media")
+        with closing(sqlite3.connect(database)) as db:
+            columns = {row[1]: (row[2], row[3]) for row in db.execute("PRAGMA table_info(history)")}
+            assert columns["size_bytes"] == ("INTEGER", 0)
 
 
 @pytest.fixture
