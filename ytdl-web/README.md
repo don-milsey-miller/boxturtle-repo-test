@@ -24,6 +24,10 @@ Downloads are prepared in private temporary job directories. The original downlo
 
 Finished files and download outcomes are kept across restarts in the app's private data directory: `$XDG_DATA_HOME/ytdl-web` when set, otherwise `~/.local/share/ytdl-web`. History metadata is stored in `history.sqlite3`. Retained files use disk space until deleted; history has no automatic expiry. If a file is removed outside the app, its metadata stays in history and its entry is still deletable.
 
+Use **Clear finished** to remove ready, failed, and cancelled queue items without deleting retained History files.
+
+History shows the download count and total recorded size in MB, plus how many entries have an unknown size.
+
 ## Download queue API
 
 These same-origin routes use `Cache-Control: no-store`. Errors use `{"error":{"code":"…","message":"…"}}`; unexpected request failures return `500 server_error`.
