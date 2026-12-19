@@ -18,6 +18,8 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-gra
 
 Open <http://127.0.0.1:8000/>. This app has no accounts and is intended for localhost only. Run one server process (no reload or extra workers). Numbered qualities match the source height exactly. The selected video container determines the file extension.
 
+The page footer shows the running app version from `GET /api/version`.
+
 The download queue prepares items in order, one at a time. You can cancel a waiting or preparing item and move waiting items up or down. The queue survives a page reload but is cleared on app restart. The single-link download still starts immediately or returns `503 busy`; it cannot bypass waiting items. The eight-job capacity is shared by waiting items, active preparation, unclaimed originals, and original transfers still cleaning up. Legacy failed jobs count until expiry as before. Queued failures and cancellations release capacity after cleanup; the latest eight failed or cancelled queue rows remain visible for at most one hour.
 
 Downloads are prepared in private temporary job directories. The original download link can be claimed once. The one-hour deadline for preparation and the original transfer starts when an item begins preparing, not when it joins the queue. Temporary job files are cleaned up on failure, cancellation, expiry, or shutdown. If the server dies abruptly, a watchdog stops the download worker and its subprocesses. A restarted server waits for the watchdog to release the data-directory lock before removing leftover temporary job files. YouTube changes and media availability can affect real downloads.

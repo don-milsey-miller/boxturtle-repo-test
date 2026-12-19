@@ -31,6 +31,7 @@ from history import History, HistoryError, STORAGE_ERRORS, open_media
 
 
 HERE = Path(__file__).resolve().parent
+APP_VERSION = "3.0.0"
 NO_STORE = {"Cache-Control": "no-store"}
 TTL = 3600
 MAX_JOBS = 8
@@ -525,6 +526,11 @@ def create_app(root=None, static=None, clock=time.monotonic):
 
     if static.is_dir():
         app.mount("/static", StaticFiles(directory=static), name="static")
+
+    @app.get("/api/version")
+    async def version(response: Response):
+        response.headers.update(NO_STORE)
+        return {"version": APP_VERSION}
 
     @app.post("/api/info")
     def info(link: Link):
