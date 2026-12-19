@@ -235,7 +235,7 @@ function historyRow(entry) {
 
 async function loadHistorySummary(signal) {
   try {
-    const { count, total_bytes, unknown } = await api("/api/history/summary", signal);
+    const { count, total_bytes, unknown } = await api("/api/history/summary", signal, undefined, "GET");
     if (signal.aborted || !historySection.open) return;
     const unknownSize = unknown > 0 ? `, size unknown for ${unknown}` : "";
     historySummary.textContent = `${count} downloads, ${(total_bytes / 1_000_000).toFixed(1)} MB${unknownSize}`;
