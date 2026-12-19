@@ -249,6 +249,17 @@ class Jobs:
             })
         return rows
 
+    def clear_queue(self):
+        finished = [(job_id, item.state) for job_id, item in self.queue.items()
+                    if item.state in ("ready", "failed", "cancelled")]
+        for job_id, state in finished:
+            if state == "ready":
+                self.discard(job_id)
+            else:
+                # A cancelled worker may still own and be cleaning up its job.
+                del self.queue[job_id]
+        return len(finished)
+
     def queue_item(self, job_id):
         self.expire()
         if job_id not in self.queue:
@@ -538,6 +549,11 @@ def create_app(root=None, static=None, clock=time.monotonic):
     async def list_queue(response: Response):
         response.headers.update(NO_STORE)
         return {"items": jobs.list_queue()}
+
+    @app.post("/api/queue/clear")
+    async def clear_queue(response: Response):
+        response.headers.update(NO_STORE)
+        return {"cleared": jobs.clear_queue()}
 
     @app.post("/api/queue/{job_id}/cancel", status_code=204)
     async def cancel_queue(job_id: str):
