@@ -16,11 +16,28 @@ python -m pip install -r requirements.txt
 python -m uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 5
 ```
 
-Open <http://127.0.0.1:8000/>. This app has no accounts and is intended for localhost only. Run one server process (no reload or extra workers). There is one preparation slot and space for up to eight jobs; there is no queue. Numbered qualities match the source height exactly. The selected video container determines the file extension.
+Open <http://127.0.0.1:8000/>. This app has no accounts and is intended for localhost only. Run one server process (no reload or extra workers). Numbered qualities match the source height exactly. The selected video container determines the file extension.
 
-Downloads are prepared in private temporary job directories. The original download link can be claimed once, and jobs and their original transfers have a one-hour deadline from creation. Temporary job files are cleaned up on failure, expiry, or shutdown. If the server dies abruptly, a watchdog stops the download worker and its subprocesses. A restarted server waits for the watchdog to release the data-directory lock before removing leftover temporary job files. YouTube changes and media availability can affect real downloads.
+The download queue prepares items in order, one at a time. You can cancel a waiting or preparing item and move waiting items up or down. The queue survives a page reload but is cleared on app restart. The single-link download still starts immediately or returns `503 busy`; it cannot bypass waiting items. The eight-job capacity is shared by waiting items, active preparation, unclaimed originals, and original transfers still cleaning up. Legacy failed jobs count until expiry as before. Queued failures and cancellations release capacity after cleanup; the latest eight failed or cancelled queue rows remain visible for at most one hour.
+
+Downloads are prepared in private temporary job directories. The original download link can be claimed once. The one-hour deadline for preparation and the original transfer starts when an item begins preparing, not when it joins the queue. Temporary job files are cleaned up on failure, cancellation, expiry, or shutdown. If the server dies abruptly, a watchdog stops the download worker and its subprocesses. A restarted server waits for the watchdog to release the data-directory lock before removing leftover temporary job files. YouTube changes and media availability can affect real downloads.
 
 Finished files and download outcomes are kept across restarts in the app's private data directory: `$XDG_DATA_HOME/ytdl-web` when set, otherwise `~/.local/share/ytdl-web`. History metadata is stored in `history.sqlite3`. Retained files use disk space until deleted; history has no automatic expiry. If a file is removed outside the app, its metadata stays in history and its entry is still deletable.
+
+## Download queue API
+
+These same-origin routes use `Cache-Control: no-store`. Errors use `{"error":{"code":"…","message":"…"}}`; unexpected request failures return `500 server_error`.
+
+| Request | Success | Other expected responses |
+| --- | --- | --- |
+| `POST /api/queue` | `200` with `{"results":[...]}`, even if all lines are rejected | `422 invalid_request` for malformed JSON, extra or missing fields, wrong types, a blank batch, or invalid/mixed format choices |
+| `GET /api/queue` | `200` with `{"items":[...]}` (empty array if the queue is empty) | |
+| `POST /api/queue/{id}/cancel` (no body) | `204` with no body; cancels a waiting or preparing item | `404 queue_item_not_found` for malformed, unknown or no-longer-listed IDs; `409 invalid_state` for other states |
+| `POST /api/queue/{id}/move` with `{"direction":"up"}` or `{"direction":"down"}` | `204` with no body; swaps the item with its waiting neighbor | `422 invalid_request` for an invalid body; `404 queue_item_not_found`; `409 invalid_state` unless waiting; `409 cannot_move` at the corresponding end of the waiting list |
+
+Submit one string per original line, for example `{"urls":["https://youtu.be/dQw4w9WgXcQ"],"kind":"video","quality":"best"}`. Video qualities are `best`, `1080p`, `720p`, `480p`, and `360p`. For `kind:"audio"`, send `format:"mp3"` or `format:"m4a"` instead of `quality`. Lines are trimmed; blank lines are skipped without renumbering. Results are in input order and contain `line` (1-based), `url` (trimmed), `id` (opaque ID or `null` if rejected), and `error` (`null` on success, otherwise a code/message object). Line errors are `invalid_url`, `duplicate_url` (later occurrence of the same video in the batch), and `queue_full`. Rejected lines do not roll back accepted ones. Video and format availability are checked during preparation, not on submission.
+
+Each item includes `id`, `url`, `title` (or `null` until known), `position`, `state`, `percent`, `error`, and `download_url`. A preparing queue item is listed first, then waiting items in execution order, then terminal items newest first. Only `preparing` and `waiting` items have a 1-based position. Progress is an integer or `null` (indeterminate while preparing); it is `100` when `ready` and `null` for `waiting`, `failed`, and `cancelled`. Only `failed` items have an error object. A `ready` item offers its one-use `GET /api/downloads/{id}/file` path; all other download URLs are `null`. The item disappears when that original file is claimed or expires. Successes and failures appear in History; cancellations do not. Legacy single-link jobs are not listed in the queue.
 
 ## History API
 
