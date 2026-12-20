@@ -14,6 +14,30 @@ def test_index_serves_history_summary_and_clear_button(tmp_path):
     assert re.search(r'''<button\b[^>]*\sid=["']queue-clear["']''', response.text)
 
 
+def test_index_serves_labelled_history_filters(tmp_path):
+    with TestClient(create_app(root=tmp_path)) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    history = re.search(r'<details id="history">(.*?)</details>', response.text, re.S)
+    assert history
+    controls, separator, _ = history[1].partition('<ul id="history-list">')
+    assert separator, "History filters must appear before the list"
+    for control, label in (
+        ("history-search", "Search by title"), ("history-kind", "Kind"), ("history-outcome", "Status")
+    ):
+        assert re.search(rf'<label for="{control}">\s*{label}\s*</label>', controls)
+    assert re.search(r'<input id="history-search" type="search">', controls)
+    for control, options in (
+        ("history-kind", [("", "All"), ("video", "Video"), ("audio", "Audio")]),
+        ("history-outcome", [("", "All"), ("finished", "Finished"), ("failed", "Failed")]),
+    ):
+        select = re.search(rf'<select id="{control}">(.*?)</select>', controls, re.S)
+        assert select
+        assert re.findall(r'<option value="([^"]*)">\s*([^<]+)</option>', select[1]) == options
+    assert re.search(r'<button id="history-clear" type="button">\s*Clear search and filters\s*</button>', controls)
+
+
 def test_app_script_calls_history_summary_and_queue_clear(tmp_path):
     with TestClient(create_app(root=tmp_path)) as client:
         response = client.get("/static/app.js")
