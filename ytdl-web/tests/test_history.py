@@ -16,8 +16,8 @@ FILENAME = f"youtube-{ID}.webm"
 AUDIO = {"url": CHOICE["url"], "kind": "audio", "format": "mp3"}
 
 
-def entries(client):
-    response = client.get(HISTORY)
+def entries(client, **params):
+    response = client.get(HISTORY, params=params)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     return response.json()["entries"]
@@ -122,6 +122,49 @@ def test_outcomes_order_restart_and_repeat_download(tmp_path, monkeypatch):
         assert entries(client) == [second]
 
 
+def test_history_filters(tmp_path, monkeypatch):
+    later, earlier = "2026-12-15T10:00:01.000000Z", "2026-12-15T10:00:00.000000Z"
+    times = iter([later, earlier, later, later, earlier])
+    monkeypatch.setattr(history, "finished_at", lambda: next(times))
+    long_title = "é" * 200
+    store = history.History(tmp_path)
+    with TestClient(backend.create_app(root=tmp_path)) as client:
+        source = tmp_path / FILENAME
+        for title in ("Straße %_ Live", "STRASSE Live", "Straße Replay"):
+            source.write_bytes(b"media")
+            store.record(title, "audio" if title == "STRASSE Live" else "video", source)
+        store.record("Straße Preview", "video")
+        store.record(long_title, "audio")
+
+        all_entries = entries(client)
+        assert [row["title"] for row in all_entries] == [
+            "Straße Preview", "Straße Replay", "Straße %_ Live", long_title, "STRASSE Live",
+        ]
+        preview, replay, live, long, audio = all_entries
+        assert entries(client, q="rAsSe") == [preview, replay, live, audio]
+        assert entries(client, q="%_") == [live]
+        assert entries(client, kind="video") == [preview, replay, live]
+        assert entries(client, kind="audio") == [long, audio]
+        assert entries(client, status="finished") == [replay, live, audio]
+        assert entries(client, status="failed") == [preview, long]
+        assert entries(client, q="STRASSE", kind="video", status="finished") == [replay, live]
+        assert entries(client, q="STRASSE", kind="audio", status="failed") == []
+        assert entries(client, q="video") == []  # Only titles are searchable.
+        assert entries(client, q="") == all_entries
+        assert entries(client, q="É" * 200) == [long]
+        assert_summary(client, count=5, total_bytes=15, unknown=2)
+
+
+@pytest.mark.parametrize("params", [
+    {"kind": "all"}, {"kind": ""}, {"status": "ready"}, {"status": ""}, {"q": "é" * 201},
+])
+def test_invalid_history_filters(tmp_path, params):
+    with TestClient(backend.create_app(root=tmp_path)) as client:
+        response = client.get(HISTORY, params=params)
+        history_error(response, 422, "invalid_query")
+        assert response.headers["Cache-Control"] == "no-store"
+
+
 def test_legacy_history_migrates_and_reopens(tmp_path):
     database = tmp_path / "history.sqlite3"
     media = "media-" + "a" * 32
@@ -172,7 +215,7 @@ def saved(tmp_path, monkeypatch):
 def test_missing_file_is_still_deletable(saved):
     client, entry, media, job = saved
     media.unlink()
-    assert entries(client) == [{**entry, "file_available": False}]
+    assert entries(client, status="finished") == [{**entry, "file_available": False}]
     history_error(client.get(entry_path(entry) + "/download"), 410, "file_missing")
     error(client.get(job + "/file"), 404, "job_not_found")
     response = client.delete(entry_path(entry))

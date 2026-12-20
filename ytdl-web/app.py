@@ -596,9 +596,11 @@ def create_app(root=None, static=None, clock=time.monotonic):
         return JSONResponse({"error": exc.code}, status_code=exc.status, headers=NO_STORE)
 
     @app.get("/api/history")
-    async def list_history(response: Response):
+    async def list_history(response: Response, q: str = "", kind: str | None = None, status: str | None = None):
+        if len(q) > 200 or kind not in (None, "video", "audio") or status not in (None, "finished", "failed"):
+            raise HistoryError(422, "invalid_query")
         try:
-            entries = list(history.entries())
+            entries = list(history.entries(q=q, kind=kind, status=status))
         except STORAGE_ERRORS:
             raise HistoryError(500, "history_error") from None
         response.headers.update(NO_STORE)
