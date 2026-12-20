@@ -98,10 +98,21 @@ class History:
             return self.root / media
         return None
 
-    def entries(self):
+    def entries(self, *, q="", kind=None, status=None):
+        clauses, values = [], []
+        if kind is not None:
+            clauses.append("format = ?")
+            values.append(kind)
+        if status is not None:
+            clauses.append("status = ?")
+            values.append(status)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM history ORDER BY finished_at DESC, id DESC").fetchall()
+            rows = db.execute(f"SELECT * FROM history{where} ORDER BY finished_at DESC, id DESC", values).fetchall()
+        needle = q.casefold()
         for row in rows:
+            if needle and needle not in row["title"].casefold():
+                continue
             path = self.path(row)
             try:
                 available = path is not None and stat.S_ISREG(path.lstat().st_mode)

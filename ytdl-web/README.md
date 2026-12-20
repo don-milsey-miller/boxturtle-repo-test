@@ -28,7 +28,7 @@ Finished files and download outcomes are kept across restarts in the app's priva
 
 Use **Clear finished** to remove ready, failed, and cancelled queue items without deleting retained History files.
 
-History shows the download count and total recorded size in MB, plus how many entries have an unknown size.
+In History, search by part of a title (ignoring case) and filter by kind (Video or Audio) and status (Finished or Failed). The filters work together, and the list shows how many downloads match out of the whole history. Use **Clear search and filters** to see all downloads again. The total recorded size in MB and the count of entries with an unknown size always describe the whole history.
 
 ## Download queue API
 
@@ -50,14 +50,16 @@ Each item includes `id`, `url`, `title` (or `null` until known), `position`, `st
 
 ## History API
 
-These same-origin routes take no body or query parameters. IDs are positive integers. Errors are JSON objects of the form `{"error":"code"}`.
+These same-origin routes take no body. Only the history list accepts filters as query parameters. IDs are positive integers. Errors are JSON objects of the form `{"error":"code"}`.
 
 | Request | Success | Other expected responses |
 | --- | --- | --- |
-| `GET /api/history` | `200` with `{"entries":[...]}` (empty array if there is no history), ordered by `finished_at` descending, then `id` descending | |
-| `GET /api/history/summary` | `200` with `{"count": <entries>, "total_bytes": <sum of known sizes>, "unknown": <entries without a recorded size>}` | `500 history_error` on storage failure |
+| `GET /api/history` with optional `q` (title substring), `kind` (`video` or `audio`), and `status` (`finished` or `failed`) | `200` with `{"entries":[...]}` (empty array if nothing matches), ordered by `finished_at` descending, then `id` descending | `422 invalid_query` for `q` longer than 200 characters or an invalid `kind` or `status`; `500 history_error` on storage failure |
+| `GET /api/history/summary` | `200` with `{"count": <entries>, "total_bytes": <sum of known sizes>, "unknown": <entries without a recorded size>}` for the whole history | `500 history_error` on storage failure |
 | `GET /api/history/{id}/download` | `200` with the retained file as an attachment; does not contact YouTube or add an entry | `404 not_found` (malformed or unknown ID), `409 not_finished` (failed entry), `410 file_missing` (finished file no longer available) |
 | `DELETE /api/history/{id}` | `204` with no body; deletes the retained file if present, then removes the history entry | `404 not_found` (malformed or unknown ID) |
+
+`q` matches a literal title substring case-insensitively. Omit it or leave it empty for no title filter. Omit `kind` or `status` to include all values for that filter. An entry must match every supplied filter; with none, the list returns the whole history.
 
 Entries contain `id`, `title` (or the submitted URL if no title is known), `format` (`video` or `audio`), `size_bytes` (integer bytes at download completion, or `null` for entries recorded without a file and legacy entries whose size was not captured), `finished_at` (ISO 8601 UTC ending in `Z`), `status` (`finished` or `failed`), and `file_available` (true only if the finished file is still present). A missing file does not change the recorded size or status. Unexpected storage or I/O errors before streaming return `500 history_error`; if removing the file fails, the entry is kept.
 
