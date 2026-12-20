@@ -188,6 +188,9 @@ get("download").addEventListener("submit", (event) => {
 });
 
 const historySection = get("history");
+const historySearch = get("history-search");
+const historyKind = get("history-kind");
+const historyOutcome = get("history-outcome");
 const historyRefresh = get("history-refresh");
 const historyStatus = get("history-status");
 const historySummary = get("history-summary");
@@ -246,14 +249,36 @@ function historyRow(entry) {
   return row;
 }
 
-async function loadHistorySummary(signal) {
+function cancelHistoryLoad() {
+  historyRequest?.abort();
+  historyRequest = undefined;
+}
+
+function isCurrentHistoryLoad(request) {
+  return historyRequest === request && historySection.open;
+}
+
+function historyQuery() {
+  // Count Unicode code points, not the UTF-16 units used by HTML maxlength.
+  const q = Array.from(historySearch.value).slice(0, 200).join("");
+  if (q !== historySearch.value) historySearch.value = q;
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (historyKind.value) params.set("kind", historyKind.value);
+  if (historyOutcome.value) params.set("status", historyOutcome.value);
+  return params.toString();
+}
+
+async function loadHistorySummary(request) {
+  const { signal } = request;
   try {
     const { count, total_bytes, unknown } = await api("/api/history/summary", signal, undefined, "GET");
-    if (signal.aborted || !historySection.open) return;
+    if (!isCurrentHistoryLoad(request)) return;
     const unknownSize = unknown > 0 ? `, size unknown for ${unknown}` : "";
     historySummary.textContent = `${count} downloads, ${(total_bytes / 1_000_000).toFixed(1)} MB${unknownSize}`;
+    return count;
   } catch {
-    if (!signal.aborted && historySection.open) historySummary.textContent = "History size unavailable.";
+    if (isCurrentHistoryLoad(request)) historySummary.textContent = "History size unavailable.";
   }
 }
 
@@ -263,16 +288,16 @@ async function loadHistory(prefix = "", error = false) {
     historyRefreshPending = true;
     return;
   }
-  historyRequest?.abort();
+  cancelHistoryLoad();
+  const query = historyQuery();
   const request = new AbortController();
   historyRequest = request;
   announceHistory(`${prefix}Loading history…`, error);
-  const summary = loadHistorySummary(request.signal);
+  const summary = loadHistorySummary(request);
   try {
-    const response = await fetch("/api/history", { signal: request.signal, cache: "no-store" });
-    if (!response.ok) throw new Error();
-    const { entries } = await response.json();
-    if (request.signal.aborted || !historySection.open) return;
+    const { entries } = await api(query ? `/api/history?${query}` : "/api/history", request.signal);
+    const total = await summary;
+    if (!isCurrentHistoryLoad(request)) return;
     const rows = entries.map(historyRow);
     const focused = document.activeElement;
     const oldRow = historyList.contains(focused) ? focused.closest("li") : null;
@@ -281,10 +306,17 @@ async function loadHistory(prefix = "", error = false) {
       const row = rows.find((item) => item.dataset.id === oldRow.dataset.id);
       (row?.querySelector(focused.localName) || row?.querySelector("button") || historyRefresh).focus();
     }
-    const count = rows.length ? `${rows.length} ${rows.length === 1 ? "entry" : "entries"}.` : "No download history yet.";
-    announceHistory(prefix + count, error);
+    const matched = rows.length;
+    let message = total === undefined
+      ? `${matched} matching ${matched === 1 ? "download" : "downloads"}.`
+      : `${matched} of ${total} ${total === 1 ? "download" : "downloads"}.`;
+    if (!matched) {
+      message += total === 0 || !query
+        ? " No download history yet." : " No downloads match your search and filters.";
+    }
+    announceHistory(prefix + message, error);
   } catch {
-    if (!request.signal.aborted) announceHistory(`${prefix}Could not load history. Try Refresh history.`, true);
+    if (isCurrentHistoryLoad(request)) announceHistory(`${prefix}Could not load history. Try Refresh history.`, true);
   } finally {
     await summary;
     if (historyRequest === request) historyRequest = undefined;
@@ -294,8 +326,8 @@ async function loadHistory(prefix = "", error = false) {
 async function deleteHistory(path, row, button) {
   if (deletingHistory) return;
   deletingHistory = true;
-  historyRefreshPending = Boolean(historyRequest && !historyRequest.signal.aborted);
-  historyRequest?.abort();
+  historyRefreshPending = Boolean(historyRequest);
+  cancelHistoryLoad();
   button.setAttribute("aria-disabled", "true");
   announceHistory("Deleting history entry…");
   let deleted = false;
@@ -311,8 +343,10 @@ async function deleteHistory(path, row, button) {
   historyRefreshPending = false;
   if (!deleted) {
     const message = "Could not delete this entry. Try again or refresh history.";
-    if (refreshPending && historySection.open) loadHistory(`${message} `, true);
-    else announceHistory(message, true);
+    if (historySection.open) {
+      if (refreshPending) loadHistory(`${message} `, true);
+      else announceHistory(message, true);
+    }
     return;
   }
   const nextRow = row.nextElementSibling || row.previousElementSibling;
@@ -325,9 +359,22 @@ async function deleteHistory(path, row, button) {
 
 historySection.addEventListener("toggle", () => {
   if (historySection.open) loadHistory();
-  else historyRequest?.abort();
+  else cancelHistoryLoad();
 });
 historyRefresh.addEventListener("click", () => loadHistory());
+
+function historyFiltersChanged() {
+  historyList.replaceChildren();
+  loadHistory();
+}
+
+historySearch.addEventListener("input", historyFiltersChanged);
+historyKind.addEventListener("change", historyFiltersChanged);
+historyOutcome.addEventListener("change", historyFiltersChanged);
+get("history-clear").addEventListener("click", () => {
+  historySearch.value = historyKind.value = historyOutcome.value = "";
+  historyFiltersChanged();
+});
 
 const queuePath = "/api/queue";
 const queueUrls = get("queue-urls");

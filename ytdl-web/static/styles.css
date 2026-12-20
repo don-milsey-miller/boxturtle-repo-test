@@ -24,9 +24,9 @@ main {
 
 h1, h2 { overflow-wrap: anywhere; }
 
-#lookup label, #queue-form label { display: block; }
+#lookup label, #queue-form label, #history-filters label { display: block; }
 
-#url, #queue-urls, #queue-format {
+#url, #queue-urls, #queue-format, #history-filters input, #history-filters select {
   width: 100%;
   margin: 0.25rem 0 0.75rem;
   padding: 0.5rem;
@@ -85,6 +85,8 @@ progress { width: 100%; }
   font-weight: bold;
   margin-bottom: 0.75rem;
 }
+
+#history-clear, #history-refresh { margin-bottom: 0.25rem; }
 
 #queue-list li, #history-list li {
   overflow-wrap: anywhere;
