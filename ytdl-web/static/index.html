@@ -69,6 +69,23 @@
 
     <details id="history">
       <summary>History</summary>
+      <div id="history-filters">
+        <label for="history-search">Search by title</label>
+        <input id="history-search" type="search">
+        <label for="history-kind">Kind</label>
+        <select id="history-kind">
+          <option value="">All</option>
+          <option value="video">Video</option>
+          <option value="audio">Audio</option>
+        </select>
+        <label for="history-outcome">Status</label>
+        <select id="history-outcome">
+          <option value="">All</option>
+          <option value="finished">Finished</option>
+          <option value="failed">Failed</option>
+        </select>
+      </div>
+      <button id="history-clear" type="button">Clear search and filters</button>
       <button id="history-refresh" type="button">Refresh history</button>
       <p id="history-status" role="status" aria-atomic="true"></p>
       <p id="history-summary" role="status" aria-atomic="true"></p>
